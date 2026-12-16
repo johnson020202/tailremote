@@ -135,6 +135,52 @@ function createStageHarness(extraOpts = {}) {
   return { sent, input, stage, dispatchKey, dispatchPaste, dispatchStage, dispatchWindow };
 }
 
+test('fresh shortcut heals a lost keyup without interrupting real repeats', () => {
+  const { sent, dispatchKey } = createStageHarness({ touchViewer: true });
+  const cmd = { code: 'MetaLeft', metaKey: true };
+  const left = { code: 'ArrowLeft', metaKey: true };
+  dispatchKey('keydown', cmd);
+  dispatchKey('keydown', left);
+  dispatchKey('keydown', { ...left, repeat: true });
+  dispatchKey('keyup', { code: 'MetaLeft' }); // iPadOS omitted ArrowLeft up
+  dispatchKey('keydown', cmd);
+  dispatchKey('keydown', left);
+  dispatchKey('keyup', left);
+  dispatchKey('keyup', { code: 'MetaLeft' });
+  assert.deepEqual(sent.filter(e => e.code === 'ArrowLeft').map(e => [e.action, e.repeat, e.modifiers]), [
+    ['down', false, 8], ['down', true, 8], ['up', false, 8], ['down', false, 8], ['up', false, 8],
+  ]);
+});
+
+test('touch viewer recovers body focus but never captures local controls or bubbled stage events', () => {
+  const { sent, dispatchWindow, stage } = createStageHarness({ touchViewer: true });
+  const body = {};
+  const panel = { open: false };
+  document.body = document.activeElement = body;
+  document.getElementById = id => id === 'connection' ? { hidden: true } : panel;
+  const event = { code: 'ArrowLeft', metaKey: true, target: body };
+  assert.equal(dispatchWindow('keydown', event).prevented, true);
+  dispatchWindow('keyup', event);
+  for (const target of [stage, { tagName: 'INPUT' }, { tagName: 'TEXTAREA' }, { tagName: 'BUTTON' }, { isContentEditable: true }]) {
+    assert.equal(dispatchWindow('keydown', { ...event, target }).prevented, false);
+  }
+  panel.open = true;
+  assert.equal(dispatchWindow('keydown', event).prevented, false);
+  assert.deepEqual(sent.map(e => e.action), ['down', 'up']);
+});
+
+test('Korean IME aliases are paired across key label changes only for Windows', () => {
+  for (const platform of ['windows', 'macos', 'linux']) {
+    const { sent, dispatchKey } = createStageHarness({ getHost: () => ({ platform }) });
+    for (const [code, key] of [['AltRight', 'HangulMode'], ['ControlRight', 'HanjaMode'], ['AltRight', 'AltGraph']]) {
+      dispatchKey('keydown', { code, key });
+      dispatchKey('keyup', { code, key: 'Unidentified' });
+    }
+    const expected = platform === 'windows' ? ['Lang1', 'Lang2', 'AltRight'] : ['AltRight', 'ControlRight', 'AltRight'];
+    assert.deepEqual(sent.map(e => [e.action, e.code]), expected.flatMap(c => [['down', c], ['up', c]]));
+  }
+});
+
 test('hardwareKey forwards Chromium dead keys (keyCode 229, key === "Dead")', () => {
   const { sent, dispatchKey } = createStageHarness();
 

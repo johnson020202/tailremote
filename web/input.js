@@ -146,6 +146,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   let lastClick = { button: -1, count: 0 };
   const held = new Set();
   const wireHeld = new Set();
+  const imeAliases = new Map();
   const pendingModReleases = new Map();
   const { latched } = state;
   let onModifiersChange = null;
@@ -169,6 +170,9 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
       }
       return true;
     }
+    // iPadOS can drop the non-modifier keyup in a Command chord. A fresh
+    // press is not a repeat; balance the previous press in wire order first.
+    if (!bit && !repeat && wireHeld.has(code) && !emitKey('up', code, flags)) return false;
     const outMods = (bit ? (wireModMask() | bit) : (wireModMask() | (flags & 0x0f))) | caps;
     const ok = transmit({ type: 'key', action: 'down', code, modifiers: outMods, repeat: Boolean(repeat) });
     if (ok === false) {
@@ -179,12 +183,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     return true;
   }
   function modifiers(event) {
-    let flags =
-      (event?.shiftKey ? 1 : 0) |
-      (event?.ctrlKey ? 2 : 0) |
-      (event?.altKey ? 4 : 0) |
-      (event?.metaKey ? 8 : 0) |
-      (event?.getModifierState?.('CapsLock') ? 16 : 0);
+    let flags = eventModifiers(event);
     for (const code of latched) flags |= modifierBits[code];
     return flags;
   }
@@ -421,16 +420,38 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
       enqueue(() => onRemoteClipboardAction());
     }
     event.preventDefault();
-    if (down) {
-      held.add(event.code);
-    } else {
-      held.delete(event.code);
-      if (latched.delete(event.code)) onModifiersChange?.();
+    // The key label can change after switching IME modes. Pair by physical
+    // code and leave plain Right Alt / AltGr alone.
+    if (down && !event.repeat && getHost?.()?.platform === 'windows') {
+      const alias = event.key === 'HangulMode' ? 'Lang1' : event.key === 'HanjaMode' ? 'Lang2' : null;
+      if (alias && alias !== event.code) imeAliases.set(event.code, alias);
+      else imeAliases.delete(event.code);
     }
-    key(down ? 'down' : 'up', event.code, eventModifiers(event), event.repeat);
+    const code = imeAliases.get(event.code) || event.code;
+    if (down) {
+      held.add(code);
+    } else {
+      imeAliases.delete(event.code);
+      held.delete(code);
+      if (latched.delete(code)) onModifiersChange?.();
+    }
+    key(down ? 'down' : 'up', code, eventModifiers(event), event.repeat);
   }
   stage.addEventListener('keydown', hardwareKey);
   stage.addEventListener('keyup', hardwareKey);
+  if (touchViewer) {
+    // iPadOS sometimes returns focus to the page. Only recover bare-body
+    // events, never keys from the toolbar, dialog or local text fields.
+    const recoverFocus = (event) => {
+      if (event.defaultPrevented || event.target !== document.body || document.activeElement !== document.body ||
+          document.body.isContentEditable || document.hidden || document.getElementById('panel')?.open ||
+          !document.getElementById('connection')?.hidden) return;
+      stage.focus({ preventScroll: true });
+      hardwareKey(event);
+    };
+    window.addEventListener('keydown', recoverFocus);
+    window.addEventListener('keyup', recoverFocus);
+  }
   window.addEventListener('paste', (event) => {
     if (!onBeforePaste || !pendingPaste) return;
     if (document.activeElement !== stage && !stage.contains(document.activeElement)) return;
@@ -484,6 +505,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     endPinch();
     const hadLatched = latched.size > 0;
     for (const code of [...wireHeld]) emitKey('up', code, 0);
+    imeAliases.clear();
     held.clear();
     wireHeld.clear();
     latched.clear();
@@ -510,6 +532,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     queuedMove = null;
     endPinch();
     const hadLatched = latched.size > 0;
+    imeAliases.clear();
     held.clear();
     wireHeld.clear();
     latched.clear();

@@ -150,13 +150,25 @@ void testScanCodeMapping() {
     assertScanKey(input, sink, "MetaRight", 0x5C, true);
     assertScanKey(input, sink, "ContextMenu", 0x5D, true);
 
-    // Pause uses VK_PAUSE without KEYEVENTF_SCANCODE
-    sink.clear();
-    input.receive(makeJsonKey(true, "Pause"));
-    input.receive(makeJsonKey(false, "Pause"));
-    CHECK(sink.events.size() == 2);
-    CHECK(sink.events[0].ki.wVk == VK_PAUSE && sink.events[0].ki.wScan == 0 && sink.events[0].ki.dwFlags == 0);
-    CHECK(sink.events[1].ki.wVk == VK_PAUSE && sink.events[1].ki.wScan == 0 && sink.events[1].ki.dwFlags == KEYEVENTF_KEYUP);
+    // Virtual keys do not use KEYEVENTF_SCANCODE. Both paths share held-key state.
+    struct VirtualKey { const char* code; WORD vk; };
+    for (auto [code, vk] : {VirtualKey{"Pause", VK_PAUSE}, VirtualKey{"Lang1", VK_HANGUL}, VirtualKey{"Lang2", VK_HANJA}}) {
+        sink.clear();
+        input.receive(makeJsonKey(true, code));
+        input.receive(makeJsonKey(false, code));
+        auto down = makeBinaryKey(true, code);
+        input.receiveBinary(down.data(), down.size());
+        input.release();
+        auto up = makeBinaryKey(false, code);
+        input.receiveBinary(up.data(), up.size()); // late keyup must be ignored
+        CHECK(sink.events.size() == 4);
+        for (size_t i = 0; i < sink.events.size(); ++i) {
+            const auto& ev = sink.events[i];
+            CHECK(ev.type == INPUT_KEYBOARD);
+            CHECK(ev.ki.wVk == vk && ev.ki.wScan == 0);
+            CHECK(ev.ki.dwFlags == (i % 2 ? KEYEVENTF_KEYUP : 0u));
+        }
+    }
 }
 
 void testHeldKeysRepeatReleaseAndMalformed() {

@@ -9,6 +9,10 @@
 namespace tv {
 namespace {
 constexpr uint8_t kPauseSlot = 0x45u;
+// Neither 0x7F nor E0 7F is a mapped scan code. Reserve two independent
+// held-key slots so release() can also balance IME toggles.
+constexpr uint8_t kHangulSlot = 0x7Fu;
+constexpr uint8_t kHanjaSlot = 0xFFu;
 
 void syncDesktop(bool force = false) {
     thread_local auto lastSync = std::chrono::steady_clock::time_point{};
@@ -65,7 +69,7 @@ uint8_t scanCode(std::string_view code) {
         {"Space", 0x39}, {"CapsLock", 0x3A}, {"Pause", kPauseSlot}, {"ScrollLock", 0x46},
         {"NumpadSubtract", 0x4A}, {"NumpadAdd", 0x4E}, {"NumpadDecimal", 0x53},
         {"IntlBackslash", 0x56}, {"NumpadEqual", 0x59}, {"IntlRo", 0x73}, {"IntlYen", 0x7D},
-        {"NumpadComma", 0x7E},
+        {"NumpadComma", 0x7E}, {"Lang1", kHangulSlot}, {"Lang2", kHanjaSlot},
         // Extended (E0-prefixed) keys: bit 7 set
         {"NumpadEnter", 0x9C}, {"ControlRight", 0x9D}, {"NumpadDivide", 0xB5},
         {"PrintScreen", 0xB7}, {"AltRight", 0xB8}, {"NumLock", 0xC5}, {"Home", 0xC7},
@@ -135,8 +139,8 @@ void Input::mouseButton(uint8_t button, bool down) {
 void Input::sendKey(uint8_t encoded, bool up) {
     INPUT e{};
     e.type = INPUT_KEYBOARD;
-    if (encoded == kPauseSlot) {
-        e.ki.wVk = VK_PAUSE;
+    if (encoded == kPauseSlot || encoded == kHangulSlot || encoded == kHanjaSlot) {
+        e.ki.wVk = encoded == kPauseSlot ? VK_PAUSE : encoded == kHangulSlot ? VK_HANGUL : VK_HANJA;
         e.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0u;
     } else {
         e.ki.wScan = static_cast<WORD>(encoded & 0x7Fu);
