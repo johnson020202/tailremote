@@ -152,7 +152,7 @@ export async function readInboundVideoDiag(pc) {
       if (report.type === 'inbound-rtp' && (report.kind === 'video' || report.mediaType === 'video')) {
         const codec = report.codecId ? stats.get?.(report.codecId)?.mimeType || '' : '';
         return {
-          framesDecoded: Number(report.framesDecoded || 0),
+          framesDecoded: Number.isFinite(report.framesDecoded) ? report.framesDecoded : null,
           framesReceived: Number(report.framesReceived || 0),
           packetsReceived: Number(report.packetsReceived || 0),
           packetsLost: Number(report.packetsLost || 0),
@@ -162,6 +162,24 @@ export async function readInboundVideoDiag(pc) {
     }
   } catch {}
   return null;
+}
+
+// A visibility change can arrive while either stats read is still in flight.
+export function createForegroundWatchdog(onStall) {
+  let timer;
+  let generation = 0;
+  return async (pc, active) => {
+    clearTimeout(timer);
+    const id = ++generation;
+    const valid = () => generation === id && active();
+    const before = await readInboundVideoDiag(pc);
+    if (!valid() || before?.framesDecoded == null) return;
+    timer = setTimeout(async () => {
+      if (!valid()) return;
+      const after = await readInboundVideoDiag(pc);
+      if (valid() && after?.framesDecoded != null && after.framesDecoded <= before.framesDecoded) onStall();
+    }, 1200);
+  };
 }
 
 export let current;
@@ -203,7 +221,10 @@ export function initSession({
   let startupRecoveryAttempts = 0;
   let hevcAutoFallback = false;
   const hevcTracker = createHevcFallbackTracker();
-  let foregroundWatchdog = null;
+  const watchForeground = createForegroundWatchdog(() => {
+    clearAutoReconnect(true);
+    connect();
+  });
 
   clearConnectOverlay = () => clearTimeout(connectOverlayTimer);
   setSuppressAutoReconnect = (value) => { suppressAutoReconnect = value; };
@@ -456,9 +477,9 @@ export function initSession({
           }
           const diagBefore = await readInboundVideoDiag(pc);
           if (current !== session || firstFrameReady || document.visibilityState !== 'visible' || hostUpdating || suppressAutoReconnect) return;
-          const keyframeRequested = (!diagBefore || diagBefore.framesDecoded === 0) &&
-            Boolean(session.sendRaw('request-keyframe'));
-          if (!keyframeRequested && (!diagBefore || diagBefore.framesDecoded === 0) && channel.readyState !== 'open') {
+          const needsKeyframe = !diagBefore?.framesDecoded;
+          const keyframeRequested = needsKeyframe && Boolean(session.sendRaw('request-keyframe'));
+          if (!keyframeRequested && needsKeyframe && channel.readyState !== 'open') {
             channel.addEventListener('open', () => {
               if (current === session && !firstFrameReady) session.sendRaw('request-keyframe');
             }, { once: true });
@@ -758,19 +779,8 @@ export function initSession({
         } else if (video.paused) {
           playVideo();
         }
-        clearTimeout(foregroundWatchdog);
-        readDecodedFrames(session.pc).then((before) => {
-          if (before === null || current !== session) return;
-          foregroundWatchdog = setTimeout(async () => {
-            if (current !== session || document.visibilityState !== 'visible' || hostUpdating || suppressAutoReconnect) return;
-            const after = await readDecodedFrames(session.pc);
-            if (current !== session || document.visibilityState !== 'visible') return;
-            if (after !== null && after <= before) {
-              clearAutoReconnect(true);
-              connect();
-            }
-          }, 1200);
-        });
+        watchForeground(session.pc, () =>
+          current === session && document.visibilityState === 'visible' && !hostUpdating && !suppressAutoReconnect);
       } else if (video.paused) {
         playVideo();
       }
