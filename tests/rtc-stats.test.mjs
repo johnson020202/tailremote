@@ -18,6 +18,7 @@ const {
   isHevcDecodeFailure,
   createHevcFallbackTracker,
   readInboundVideoDiag,
+  createForegroundWatchdog,
 } = await import('../web/session.js');
 const { createWeakNetworkDetector } = await import('../web/overlay.js');
 
@@ -221,6 +222,51 @@ test('createHevcFallbackTracker enforces failure->success->failure reset and del
   // Second consecutive lossless failure with sent keyframe request triggers fallback
   assert.equal(tracker.record(base), true);
   assert.equal(tracker.count, 2);
+});
+
+test('foreground recovery reconnects only on a confirmed decoding stall', async (t) => {
+  const callbacks = [];
+  t.mock.method(globalThis, 'setTimeout', fn => callbacks.push(fn));
+  const pc = { getStats: async () => new Map([['v', { type: 'inbound-rtp', kind: 'video', framesDecoded }]]) };
+  let framesDecoded = 0;
+  let reconnects = 0;
+  const watch = createForegroundWatchdog(() => ++reconnects);
+  const active = () => true;
+  await watch(pc, active);
+  await callbacks.shift()();
+  assert.equal(reconnects, 1);
+
+  await watch(pc, active);
+  framesDecoded++;
+  await callbacks.shift()();
+  await watch(pc, active);
+  framesDecoded = undefined;
+  await callbacks.shift()();
+  await watch(pc, active);
+  await watch({ getStats: async () => { throw new Error('closed'); } }, active);
+  assert.equal(callbacks.length, 0);
+  assert.equal(reconnects, 1);
+});
+
+test('foreground recovery discards superseded samples and rechecks session after getStats', async (t) => {
+  const callbacks = [];
+  t.mock.method(globalThis, 'setTimeout', fn => callbacks.push(fn));
+  const watch = createForegroundWatchdog(() => assert.fail('stale sample caused reconnect'));
+  const stats = new Map([['v', { type: 'inbound-rtp', mediaType: 'video', framesDecoded: 5 }]]);
+  let resolve;
+  const slow = { getStats: () => new Promise(done => { resolve = done; }) };
+  const pc = { getStats: async () => stats };
+  let active = true;
+  const old = watch(slow, () => active);
+  await watch(pc, () => active);
+  resolve(stats);
+  await old;
+  assert.equal(callbacks.length, 1);
+  pc.getStats = slow.getStats;
+  const check = callbacks.shift()();
+  active = false;
+  resolve(stats);
+  await check;
 });
 
 test('readInboundVideoDiag reads framesDecoded, framesReceived, packetsReceived, packetsLost, and codec mimeType', async () => {
