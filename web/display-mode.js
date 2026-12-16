@@ -22,7 +22,9 @@ export function viewerScreenSize() {
       win.matchMedia('(display-mode: fullscreen)').matches &&
       win.outerHeight > 0 &&
       Math.abs(win.outerHeight - win.innerHeight) <= 2);
-  if (isFullscreen) {
+  const touchStandalone = win?.navigator?.maxTouchPoints > 0 &&
+    win.matchMedia?.('(display-mode: standalone)').matches;
+  if (isFullscreen || touchStandalone) {
     const stageRect = doc?.getElementById('stage')?.getBoundingClientRect?.();
     const rect = stageRect?.width > 0 && stageRect?.height > 0 ? stageRect : fsEl?.getBoundingClientRect?.();
     if (rect?.width > 0 && rect?.height > 0) {
@@ -32,7 +34,13 @@ export function viewerScreenSize() {
       return { width: Math.round(win.innerWidth), height: Math.round(win.innerHeight) };
     }
   }
-  return { width: Math.round(screen.width), height: Math.round(screen.height) };
+  // WebKit may expose portrait screen dimensions even after rotating an iPad.
+  // A narrow browser window is not evidence of a rotated display.
+  const width = Math.round(screen.width);
+  const height = Math.round(screen.height);
+  const type = screen.orientation?.type;
+  const landscape = type ? type.startsWith('landscape') : Math.abs(win?.orientation) === 90;
+  return landscape && width < height ? { width: height, height: width } : { width, height };
 }
 
 export function viewerMatchTarget(platform, { hiDPI } = {}) {

@@ -19,8 +19,13 @@ function withViewerEnv(env, fn) {
     innerWidth: env.innerWidth ?? 0,
     innerHeight: env.innerHeight ?? 0,
     outerHeight: env.outerHeight ?? 0,
+    orientation: env.orientation,
+    navigator: { maxTouchPoints: env.touchPoints ?? 0 },
     matchMedia: (query) => ({
-      matches: Boolean(env.displayModeFullscreen && query === '(display-mode: fullscreen)'),
+      matches: Boolean(
+        (env.displayModeFullscreen && query === '(display-mode: fullscreen)') ||
+        (env.standalone && query === '(display-mode: standalone)')
+      ),
     }),
   };
   try {
@@ -80,6 +85,41 @@ test('windowed mode uses screen dimensions instead of arbitrary window size', ()
       assert.deepEqual(viewerMatchTarget('windows'), { width: 2560, height: 1664, hiDPI: false });
     },
   );
+});
+
+test('screen orientation, not window shape, determines windowed match size', () => {
+  const ipad = { width: 820, height: 1180 };
+  for (const type of ['landscape-primary', 'landscape-secondary']) {
+    withViewerEnv({ screen: { ...ipad, orientation: { type } }, dpr: 2 }, () => {
+      assert.deepEqual(viewerMatchTarget('macos'), { width: 1180, height: 820, hiDPI: true });
+      assert.deepEqual(viewerMatchTarget('windows'), { width: 2360, height: 1640, hiDPI: false });
+    });
+  }
+  withViewerEnv({ screen: { ...ipad, orientation: { type: 'portrait-primary' } }, orientation: 90 }, () => {
+    assert.deepEqual(viewerScreenSize(), ipad);
+  });
+  for (const orientation of [90, -90]) {
+    withViewerEnv({ screen: ipad, orientation }, () => {
+      assert.deepEqual(viewerScreenSize(), { width: 1180, height: 820 });
+    });
+  }
+  withViewerEnv({ innerWidth: 400, innerHeight: 900 }, () => {
+    assert.deepEqual(viewerScreenSize(), { width: 1920, height: 1080 });
+  });
+});
+
+test('only touch standalone viewers match the visible stage outside fullscreen', () => {
+  const env = {
+    screen: { width: 1180, height: 820 }, dpr: 2, standalone: true, touchPoints: 5,
+    stage: { getBoundingClientRect: () => ({ width: 1180, height: 795.9 }) },
+  };
+  withViewerEnv(env, () => {
+    assert.deepEqual(viewerMatchTarget('macos'), { width: 1180, height: 796, hiDPI: true });
+    assert.deepEqual(viewerMatchTarget('windows'), { width: 2360, height: 1592, hiDPI: false });
+  });
+  for (const override of [{ touchPoints: 0 }, { standalone: false }, { stage: null }]) {
+    withViewerEnv({ ...env, ...override }, () => assert.deepEqual(viewerScreenSize(), env.screen));
+  }
 });
 
 test('fullscreen stage measurement is immune to actualPixels scrollbars', () => {
