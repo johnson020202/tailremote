@@ -47,6 +47,12 @@ WEB_SRC_DIR = REPO_ROOT / "web"
 MINIFY_SCRIPT = REPO_ROOT / "scripts" / "minify-web.py"
 
 
+class SmokeHTTPServer(http.server.ThreadingHTTPServer):
+    # Unbundled viewers preload more modules than Python's default backlog
+    # of five. Allow the initial burst without resetting loopback connections.
+    request_queue_size = 32
+
+
 def main() -> int:
     start = time.monotonic()
     chrome_path = find_chrome()
@@ -77,7 +83,7 @@ def main() -> int:
             },
         )
         handler = functools.partial(handler_cls, directory=str(web_dir))
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        server = SmokeHTTPServer(("127.0.0.1", 0), handler)
         port = server.server_address[1]
         server_thread = threading.Thread(target=server.serve_forever, daemon=True)
         server_thread.start()
