@@ -94,11 +94,7 @@ void tr_transfer_resolve_user_dir(const char *env_override, const char *subdir, 
     mkdir(out, 0700);
 }
 
-static void sanitize_leaf(const char *raw, char *out, size_t cap) {
-    char decoded[512];
-    if (!raw || !raw[0] || !tailhttp_percent_decode(raw, decoded, sizeof(decoded))) {
-        snprintf(decoded, sizeof(decoded), "%s", (raw && raw[0]) ? raw : "file");
-    }
+static void sanitize_decoded_leaf(const char *decoded, char *out, size_t cap) {
     /* Take last component after '/' or '\\' */
     const char *base = decoded;
     for (const char *p = decoded; *p; ++p) {
@@ -126,6 +122,14 @@ static void sanitize_leaf(const char *raw, char *out, size_t cap) {
     }
 }
 
+static void decode_filename(const char *raw, char *out, size_t cap) {
+    char decoded[512];
+    if (!raw || !raw[0] || !tailhttp_percent_decode(raw, decoded, sizeof(decoded))) {
+        snprintf(decoded, sizeof(decoded), "%s", (raw && raw[0]) ? raw : "file");
+    }
+    sanitize_decoded_leaf(decoded, out, cap);
+}
+
 static bool sanitize_transfer_id(const char *raw, char *out, size_t cap) {
     if (!raw || !raw[0]) return false;
     size_t len = 0;
@@ -143,16 +147,13 @@ static bool sanitize_transfer_id(const char *raw, char *out, size_t cap) {
 
 /* Split and validate a relative path into safe subdirectory segments.
  * Rejects "..", ".", leading '/', control characters, and symlinks along the path. */
-static bool ensure_safe_subdirs(const char *root_dir, const char *raw_rel_path,
+static bool ensure_safe_subdirs(const char *root_dir, char *decoded,
                                 bool include_last_as_dir,
                                 char *out_dir, size_t out_dir_cap,
                                 char *out_leaf, size_t out_leaf_cap) {
     snprintf(out_dir, out_dir_cap, "%s", root_dir);
     if (out_leaf && out_leaf_cap > 0) out_leaf[0] = '\0';
-    if (!raw_rel_path || !raw_rel_path[0]) return true;
-
-    char decoded[1024];
-    if (!tailhttp_percent_decode(raw_rel_path, decoded, sizeof(decoded))) return false;
+    if (!decoded[0]) return true;
     if (has_control_chars(decoded) || decoded[0] == '/' || decoded[0] == '\\') return false;
 
     /* Collect segments */
@@ -175,7 +176,7 @@ static bool ensure_safe_subdirs(const char *root_dir, const char *raw_rel_path,
 
     size_t dir_count = include_last_as_dir ? seg_count : (seg_count - 1);
     if (!include_last_as_dir && out_leaf && out_leaf_cap > 0) {
-        sanitize_leaf(segs[seg_count - 1], out_leaf, out_leaf_cap);
+        sanitize_decoded_leaf(segs[seg_count - 1], out_leaf, out_leaf_cap);
     }
 
     for (size_t i = 0; i < dir_count; ++i) {
@@ -446,19 +447,27 @@ int tr_transfer_begin_upload(tr_transfer_t *t,
     }
 
     char leaf[256];
-    sanitize_leaf(raw_filename, leaf, sizeof(leaf));
+    decode_filename(raw_filename, leaf, sizeof(leaf));
+
+    /* Only wire headers are encoded. A literal %XX in a decoded name is data. */
+    char decoded[1024] = {0};
+    bool has_rel = raw_rel_path && raw_rel_path[0];
+    if (!has_rel && is_dir) snprintf(decoded, sizeof(decoded), "%s", leaf);
 
     char target_dir[PATH_MAX];
     char rel_leaf[256] = {0};
+    if ((has_rel && !tailhttp_percent_decode(raw_rel_path, decoded, sizeof(decoded))) ||
+        !ensure_safe_subdirs(root_dir, decoded, is_dir, target_dir, sizeof(target_dir),
+                              rel_leaf, sizeof(rel_leaf))) {
+        tr_transfer_release_folder_lease(t, out->lease_key);
+        out->lease_key[0] = '\0';
+        if (http_status) *http_status = 400;
+        if (err_out) snprintf(err_out, err_cap, "%s",
+                              is_dir ? "Invalid relative directory path." : "Invalid relative path.");
+        return -1;
+    }
     if (is_dir) {
-        const char *rel = (raw_rel_path && raw_rel_path[0]) ? raw_rel_path : leaf;
-        if (!ensure_safe_subdirs(root_dir, rel, true, target_dir, sizeof(target_dir), NULL, 0)) {
-            tr_transfer_release_folder_lease(t, out->lease_key);
-            out->lease_key[0] = '\0';
-            if (http_status) *http_status = 400;
-            if (err_out) snprintf(err_out, err_cap, "Invalid relative directory path.");
-            return -1;
-        }
+        const char *rel = has_rel ? raw_rel_path : leaf;
         snprintf(out->full_path, sizeof(out->full_path), "%s", target_dir);
         snprintf(out->leaf_name, sizeof(out->leaf_name), "%s", leaf);
         if (tid_clean[0]) {
@@ -467,16 +476,6 @@ int tr_transfer_begin_upload(tr_transfer_t *t,
             snprintf(out->rel_path, sizeof(out->rel_path), "%s", rel);
         }
         return 0;
-    }
-
-    if (!ensure_safe_subdirs(root_dir, raw_rel_path, false,
-                             target_dir, sizeof(target_dir),
-                             rel_leaf, sizeof(rel_leaf))) {
-        tr_transfer_release_folder_lease(t, out->lease_key);
-        out->lease_key[0] = '\0';
-        if (http_status) *http_status = 400;
-        if (err_out) snprintf(err_out, err_cap, "Invalid relative path.");
-        return -1;
     }
 
     const char *final_leaf_req = rel_leaf[0] ? rel_leaf : leaf;

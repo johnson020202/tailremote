@@ -284,6 +284,22 @@ if(BUILD_TESTING)
   target_link_libraries(test_wol PRIVATE dl)
   add_test(NAME test_wol COMMAND test_wol)
 
+  add_executable(test_upload_names
+    tests/test_upload_names.c
+    src/transfer/tr_transfer.c
+    src/transfer/tr_transfer_clipboard.c
+    src/tr_json.c
+  )
+  target_include_directories(test_upload_names PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  target_compile_definitions(test_upload_names PRIVATE _GNU_SOURCE)
+  target_compile_options(test_upload_names PRIVATE
+    -Wall -Wextra -Werror -ffunction-sections
+    $<$<C_COMPILER_ID:GNU>:-Wno-format-truncation>
+  )
+  target_link_options(test_upload_names PRIVATE -Wl,--gc-sections)
+  target_link_libraries(test_upload_names PRIVATE tailhttp pthread)
+  add_test(NAME test_upload_names COMMAND test_upload_names)
+
   add_executable(tailhttp_test_host
     tests/tailhttp_test_host.c
     src/tr_json.c
