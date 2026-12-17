@@ -677,6 +677,9 @@ void tr_host_stop(tr_host_t *host) {
         tr_capture_remove_headless(host->headless_name);
         host->headless_name[0] = '\0';
     }
+    host->dynamic_headless = false;
+    host->idle_since_ms = 0;
+    host->vdisp_lease_until_ms = 0;
 }
 
 void tr_host_destroy(tr_host_t *host) {
