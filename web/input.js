@@ -36,6 +36,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   }
   let pendingInput = null;
   let inputGeneration = 0;
+  let pasteController = null;
   let queuedMove = null;
   function enqueue(command) {
     if (!pendingInput) {
@@ -83,7 +84,8 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     })();
     let syncPromise;
     try {
-      syncPromise = Promise.resolve(onBeforePaste(ready)).catch(() => false);
+      if (!pasteController) pasteController = new AbortController();
+      syncPromise = Promise.resolve(onBeforePaste(ready, { signal: pasteController.signal })).catch(() => false);
     } catch {
       syncPromise = Promise.resolve(false);
     }
@@ -168,6 +170,8 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   }
   function emitKey(action, code, flags = 0, repeat = false) {
     if (!code || code === 'Unidentified') return false;
+    // A repeat queued behind a cancelled paste must not become a fresh paste.
+    if (repeat && code === 'KeyV' && (flags & 10) && !wireHeld.has(code)) return false;
     const bit = modifierBits[code] || 0;
     const caps = flags & 16;
     if (action === 'up') {
@@ -298,6 +302,9 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     renderCursor();
   }
 
+  // Only physical presses can be reconciled with MouseEvent.buttons. Touch
+  // and dock buttons share state.buttons but aren't reported by the mouse.
+  let mouseButtons = 0;
   // Mouse events supply the OS multi-click count. Keep a drag active across the video edges.
   stage.addEventListener('mousedown', (event) => {
     if (event.button === 3 || event.button === 4) event.preventDefault();
@@ -306,19 +313,27 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     event.preventDefault();
     stage.focus({ preventScroll: true });
     state.pos = p;
+    mouseButtons |= buttonBits[event.button];
     pointer('down', event.button, modifiers(event), event.detail);
   });
   window.addEventListener('mousemove', (event) => {
     updateHudAvoidance(event.clientX, event.clientY);
     if (!state.buttons && !stage.contains(event.target)) return;
     const p = pointAt(event.clientX, event.clientY, Boolean(state.buttons));
-    if (!p) return;
-    state.pos = p;
-    pointer('move', 0, modifiers(event));
+    if (p) state.pos = p;
+    if (mouseButtons && Number.isInteger(event.buttons)) {
+      const lost = mouseButtons & ~event.buttons;
+      mouseButtons &= event.buttons;
+      for (let button = 0; lost && button < buttonBits.length; button++) {
+        if (lost & state.buttons & buttonBits[button]) pointer('up', button, modifiers(event));
+      }
+    }
+    if (p) pointer('move', 0, modifiers(event));
   });
   document.addEventListener('mouseleave', () => clearHudAvoidance());
   window.addEventListener('mouseup', (event) => {
     const bit = buttonBits[event.button];
+    mouseButtons &= ~bit;
     if (!bit || !(state.buttons & bit)) {
       if ((event.button === 3 || event.button === 4) && (event.target === stage || stage.contains(event.target))) {
         event.preventDefault();
@@ -376,7 +391,8 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
       if (!p) return;
       event.preventDefault();
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? stage.clientHeight : 1;
-      if (event.ctrlKey) {
+      // Browsers synthesize Ctrl+pixel-wheel for a trackpad pinch.
+      if (event.ctrlKey && event.deltaMode === 0 && !held.has('ControlLeft') && !held.has('ControlRight')) {
         const rawExp = (-event.deltaY * unit) / 100;
         const exp = Number.isFinite(rawExp) ? Math.max(-4, Math.min(4, rawExp)) : 0;
         changePinch(p, Math.expm1(exp));
@@ -585,6 +601,8 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     rawTransmit.cancelPending?.();
     cancelSoftKeyboard();
     inputGeneration++;
+    pasteController?.abort();
+    pasteController = null;
     clearPendingPaste();
     pendingInput = null;
     queuedMove = null;
@@ -606,6 +624,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
         if (buttonsToRelease & buttonBits[button]) pointer('up', button);
     }
     state.buttons = 0;
+    mouseButtons = 0;
     wireButtons = 0;
     cancelGesture();
   }

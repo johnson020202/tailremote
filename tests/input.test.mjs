@@ -613,6 +613,43 @@ test('macOS Safari Cmd+V routes focus to contenteditable paste catcher without r
   }
 });
 
+test('physical Ctrl+wheel and line wheels reach the host while pixel pinch still magnifies', () => {
+  const { sent, dispatchStage, dispatchKey, input } = createStageHarness();
+  const wheel = { ctrlKey: true, deltaX: 0, deltaY: -2, deltaMode: 0 };
+  for (const code of ['ControlLeft', 'ControlRight']) {
+    dispatchKey('keydown', { code, ctrlKey: true });
+    assert.equal(dispatchStage('wheel', wheel).prevented, true);
+    assert.equal(sent.at(-1).type, 'wheel');
+    assert.equal(sent.at(-1).modifiers, 2);
+    assert.equal(sent.at(-1).dy, -2);
+    dispatchKey('keyup', { code });
+  }
+  dispatchStage('wheel', { ...wheel, deltaMode: 1 });
+  assert.equal(sent.at(-1).type, 'wheel');
+  assert.equal(sent.at(-1).dy, -32);
+  dispatchStage('wheel', wheel);
+  assert.deepEqual(sent.slice(-2).map((e) => [e.type, e.phase]), [
+    ['magnify', 'begin'], ['magnify', 'change'],
+  ]);
+  input.releaseAll();
+  assert.equal(sent.at(-1).phase, 'end');
+});
+
+test('mousemove repairs only lost physical releases, not a held dock button', () => {
+  const { input, sent, dispatchStage, dispatchWindow } = createStageHarness();
+  input.mouseButtonDown(1);
+  dispatchStage('mousedown', { button: 0 });
+  dispatchStage('mousedown', { button: 2 });
+  sent.length = 0;
+  dispatchWindow('mousemove', { buttons: 2, clientX: 1280 });
+  dispatchWindow('mouseup', { button: 0 });
+  dispatchWindow('mousemove', { buttons: 0 });
+  input.mouseButtonUp(1);
+  assert.deepEqual(sent.filter((e) => e.action === 'up').map((e) => [e.button, e.buttons, e.x]), [
+    [0, 6, 1], [2, 4, 640 / 1279], [1, 0, 640 / 1279],
+  ]);
+});
+
 test('installInput normalizes outermost right and bottom pixels to exact 1.0', () => {
   const { sent, dispatchWindow } = createStageHarness();
   dispatchWindow('mousemove', { clientX: 0, clientY: 0 });
