@@ -377,6 +377,24 @@ static void send_virtual_display_response(tailhttp_conn_t *conn, const char *out
     free(json);
 }
 
+/* With vdisp_mu and mu held, publish a successful create or mode change. */
+static bool record_virtual_display_locked(tr_host_t *host, const char *out_name) {
+    /* --headless only creates a persistent output when startup found no
+     * displays. Reconfiguring that output must not turn it into a lease. */
+    bool persistent = host->cfg.headless && !host->dynamic_headless &&
+                      host->headless_name[0] && strcmp(host->headless_name, out_name) == 0;
+    snprintf(host->headless_name, sizeof(host->headless_name), "%s", out_name);
+    host->dynamic_headless = !persistent;
+    host->vdisp_lease_until_ms = persistent ? 0 : tr_host_now_ms() + TR_VDISP_CREATE_LEASE_MS;
+    for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
+        tr_session_t *s = host->sessions[i];
+        if (s && s->input && strcmp(s->display_id, out_name) == 0) {
+            tr_input_set_output(s->input, s->display_id);
+        }
+    }
+    return tr_host_update_idle_state_locked(host);
+}
+
 void tr_host_handle_displays(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req) {
     if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/api/displays") == 0) {
         tr_jv_t *body = tr_json_parse(req->body ? req->body : "", req->body_len);
@@ -402,16 +420,7 @@ void tr_host_handle_displays(tr_host_t *host, tailhttp_conn_t *conn, const tailh
             return;
         }
         pthread_mutex_lock(&host->mu);
-        snprintf(host->headless_name, sizeof(host->headless_name), "%s", out_name);
-        host->dynamic_headless = true;
-        host->vdisp_lease_until_ms = tr_host_now_ms() + TR_VDISP_CREATE_LEASE_MS;
-        for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
-            tr_session_t *s = host->sessions[i];
-            if (s && s->input && strcmp(s->display_id, out_name) == 0) {
-                tr_input_set_output(s->input, s->display_id);
-            }
-        }
-        bool need_wake = tr_host_update_idle_state_locked(host);
+        bool need_wake = record_virtual_display_locked(host, out_name);
         pthread_mutex_unlock(&host->mu);
         pthread_mutex_unlock(&host->vdisp_mu);
         if (need_wake) tr_host_wake_reaper(host);
@@ -485,16 +494,7 @@ void tr_host_handle_displays(tr_host_t *host, tailhttp_conn_t *conn, const tailh
                 return;
             }
             pthread_mutex_lock(&host->mu);
-            snprintf(host->headless_name, sizeof(host->headless_name), "%s", out_name);
-            host->dynamic_headless = true;
-            host->vdisp_lease_until_ms = tr_host_now_ms() + TR_VDISP_CREATE_LEASE_MS;
-            for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
-                tr_session_t *s = host->sessions[i];
-                if (s && s->input && strcmp(s->display_id, out_name) == 0) {
-                    tr_input_set_output(s->input, s->display_id);
-                }
-            }
-            bool need_wake = tr_host_update_idle_state_locked(host);
+            bool need_wake = record_virtual_display_locked(host, out_name);
             pthread_mutex_unlock(&host->mu);
             pthread_mutex_unlock(&host->vdisp_mu);
             if (need_wake) tr_host_wake_reaper(host);

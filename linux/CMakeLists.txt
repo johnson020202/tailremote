@@ -194,6 +194,27 @@ if(BUILD_TESTING)
   add_executable(test_transfer_pacer tests/test_transfer_pacer.c)
   add_test(NAME test_transfer_pacer COMMAND test_transfer_pacer)
 
+  # Keep only the display routes from tr_host_sessions.c, not the RTC stack.
+  add_executable(test_headless_lifetime
+    tests/test_headless_lifetime.c
+    src/host/tr_host_sessions.c
+    src/tr_json.c
+  )
+  target_include_directories(test_headless_lifetime PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../tailrtc/include"
+    "${TR_SHARED_DIR}"
+  )
+  target_compile_definitions(test_headless_lifetime PRIVATE _GNU_SOURCE)
+  target_compile_options(test_headless_lifetime PRIVATE
+    -Wall -Wextra -Werror -ffunction-sections -fdata-sections
+    $<$<C_COMPILER_ID:GNU>:-Wno-format-truncation>
+  )
+  target_link_options(test_headless_lifetime PRIVATE -Wl,--gc-sections)
+  target_link_libraries(test_headless_lifetime PRIVATE pthread m)
+  add_test(NAME test_headless_lifetime COMMAND test_headless_lifetime)
+
   add_executable(test_capture_fit tests/test_capture_fit.c)
   target_compile_definitions(test_capture_fit PRIVATE _GNU_SOURCE)
   target_compile_options(test_capture_fit PRIVATE -Wall -Wextra -Werror)
