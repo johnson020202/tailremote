@@ -60,21 +60,29 @@ async function walkEntry(entry, prefix, topLevel, isTopDir, out) {
   }
 }
 
-async function collectDroppedItems(entries, fallbackFiles) {
+async function collectDroppedItems(dataTransfer) {
+  // Snapshot all handles before the first await: the drag data store is only
+  // readable during the synchronous part of the drop event.
+  const fileItems = Array.from(dataTransfer.items || []).filter((item) => item.kind === 'file');
+  const entries = fileItems.map((item) => item.webkitGetAsEntry?.()).filter(Boolean);
   const items = [];
   const topLevelNames = [];
   if (entries.length > 0) {
+    // A partial entry list may contain folders. Do not silently omit roots
+    // or flatten the selection into a FileList with different paths.
+    if (entries.length !== fileItems.length) return null;
     for (const entry of entries) {
+      if (!entry.isFile && !entry.isDirectory) return null;
       const name = entry.name || 'file';
       const isDir = Boolean(entry.isDirectory);
       topLevelNames.push({ name, isDir });
-      try {
-        await walkEntry(entry, '', name, isDir, items);
-      } catch {}
+      await walkEntry(entry, '', name, isDir, items);
     }
     return { items, topLevelNames };
   }
 
+  const fallbackFiles = Array.from(dataTransfer.files || []);
+  if (fallbackFiles.length < fileItems.length) return null;
   const seenTop = new Set();
   for (const file of fallbackFiles) {
     const relPath = file.webkitRelativePath || file.name || 'file';
@@ -555,11 +563,7 @@ export function installTransfer({ stage, zoom, getCurrent, getDisplay, getHostNa
   window.addEventListener('drop', async (e) => {
     if (!hasFiles(e) || !getCurrent()) return;
     e.preventDefault();
-    // Synchronously snapshot DataTransfer entries/files and drop coordinates before any await.
-    const entries = Array.from(e.dataTransfer?.items || [])
-      .map((item) => (typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null))
-      .filter(Boolean);
-    const fallbackFiles = Array.from(e.dataTransfer?.files || []);
+    const collection = collectDroppedItems(e.dataTransfer).catch(() => null);
     const zone = e.target?.closest?.('.dropZone');
     const dropX = e.clientX;
     const dropY = e.clientY;
@@ -587,13 +591,18 @@ export function installTransfer({ stage, zoom, getCurrent, getDisplay, getHostNa
       dropDist <= DROP_STALE_PX
     );
 
-    const [{ items, topLevelNames }, freshTarget] = await Promise.all([
-      collectDroppedItems(entries, fallbackFiles),
+    const [drop, freshTarget] = await Promise.all([
+      collection,
       !zone && dropNorm
         ? (targetIsFresh ? Promise.resolve(cachedTarget) : probeDropTargetOnce(dropNorm, displayId))
         : Promise.resolve(null),
     ]);
 
+    if (!drop) {
+      showTransferToast(t('transfer.uploadFailed'), { autoHideMs: 4000 });
+      return;
+    }
+    const { items, topLevelNames } = drop;
     if (items.length === 0) {
       if (topLevelNames.length > 0) {
         showTransferToast(t('transfer.emptyFolder'), { autoHideMs: 3000 });

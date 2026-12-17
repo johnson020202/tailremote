@@ -6,6 +6,62 @@ import {
   flushMicrotasks,
 } from './clipboard-harness.mjs';
 
+function dropEntries(h, entries, files = []) {
+  h.emitWindow('drop', {
+    preventDefault() {},
+    target: { closest: () => ({ dataset: { dest: 'downloads' } }) },
+    dataTransfer: {
+      types: ['Files'],
+      files,
+      items: [
+        { kind: 'string', webkitGetAsEntry: () => null },
+        ...entries.map((entry) => ({ kind: 'file', webkitGetAsEntry: () => entry })),
+      ],
+    },
+  });
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+function directory(children) {
+  return {
+    isDirectory: true, name: 'photos',
+    createReader() {
+      const batches = [children, []];
+      return { readEntries: (resolve) => resolve(batches.shift()) };
+    },
+  };
+}
+
+const readable = { isFile: true, name: 'a.jpg', file: (resolve) => resolve(new File(['a'], 'a.jpg')) };
+
+test('a failed child read must not upload or report success for a partial folder', async (t) => {
+  const clock = createFakeClock();
+  t.after(clock.restore);
+  const h = createClipboardHarness();
+  const broken = { isFile: true, name: 'b.jpg', file: (_, reject) => reject(new Error('read failed')) };
+  await dropEntries(h, [directory([readable, broken])]);
+  assert.equal(h.xhrCalls.length, 0);
+  assert.equal(h.els.get('transferToastText').textContent, 'Upload failed.');
+
+  await dropEntries(h, [directory([readable])]);
+  assert.equal(h.xhrCalls.length, 1);
+  assert.equal(decodeURIComponent(h.xhrCalls[0].headers['X-Relative-Path']), 'photos/a.jpg');
+});
+
+test('missing file entries never silently reduce a mixed drop to a subset', async (t) => {
+  const clock = createFakeClock();
+  t.after(clock.restore);
+  const h = createClipboardHarness();
+  await dropEntries(h, [readable, null]);
+  assert.equal(h.xhrCalls.length, 0);
+  assert.equal(h.els.get('transferToastText').textContent, 'Upload failed.');
+
+  // A browser without entry support can still supply a plain FileList.
+  await dropEntries(h, [null], [new File(['x'], 'fallback.txt')]);
+  assert.equal(h.xhrCalls.length, 1);
+  assert.equal(h.xhrCalls[0].headers['X-Filename'], 'fallback.txt');
+});
+
 test('large file drop autoPaste stays active with no time cap when idle, yields on stage input or session switch', async () => {
   const clock = createFakeClock();
   try {
