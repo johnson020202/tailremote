@@ -1,4 +1,3 @@
-import { api } from './api.js';
 import { localizeError, t } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
@@ -73,20 +72,27 @@ function sendUploadXhr({ file, isDir = false, name = '', relPath, destination, d
   });
 }
 
-export async function uploadPastedFiles(files) {
+export async function uploadPastedFiles(files, signal) {
   const transferId = makeTransferId();
   const uploadedPaths = [];
-  for (const file of files) {
-    const res = await sendUploadXhr({
-      file,
-      relPath: '',
-      destination: 'clipboard',
-      transferId,
-    });
-    uploadedPaths.push(res?.path || `${transferId}/${res?.name || file.name}`);
-  }
-  if (uploadedPaths.length > 0) {
-    await api('/api/clipboard', 'POST', { files: uploadedPaths });
+  let current;
+  const abort = () => current?.abort();
+  signal.addEventListener('abort', abort);
+  try {
+    for (const file of files) {
+      if (signal.aborted) return [];
+      const res = await sendUploadXhr({
+        file,
+        relPath: '',
+        destination: 'clipboard',
+        transferId,
+        onRegister: (xhr) => { current = xhr; },
+      });
+      uploadedPaths.push(res?.path || `${transferId}/${res?.name || file.name}`);
+    }
+    return uploadedPaths;
+  } finally {
+    signal.removeEventListener('abort', abort);
   }
 }
 

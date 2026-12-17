@@ -36,6 +36,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   }
   let pendingInput = null;
   let inputGeneration = 0;
+  let pasteController = null;
   let queuedMove = null;
   function enqueue(command) {
     if (!pendingInput) {
@@ -83,7 +84,8 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     })();
     let syncPromise;
     try {
-      syncPromise = Promise.resolve(onBeforePaste(ready)).catch(() => false);
+      if (!pasteController) pasteController = new AbortController();
+      syncPromise = Promise.resolve(onBeforePaste(ready, { signal: pasteController.signal })).catch(() => false);
     } catch {
       syncPromise = Promise.resolve(false);
     }
@@ -168,6 +170,8 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   }
   function emitKey(action, code, flags = 0, repeat = false) {
     if (!code || code === 'Unidentified') return false;
+    // A repeat queued behind a cancelled paste must not become a fresh paste.
+    if (repeat && code === 'KeyV' && (flags & 10) && !wireHeld.has(code)) return false;
     const bit = modifierBits[code] || 0;
     const caps = flags & 16;
     if (action === 'up') {
@@ -597,6 +601,8 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     rawTransmit.cancelPending?.();
     cancelSoftKeyboard();
     inputGeneration++;
+    pasteController?.abort();
+    pasteController = null;
     clearPendingPaste();
     pendingInput = null;
     queuedMove = null;

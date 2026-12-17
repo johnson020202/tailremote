@@ -2,6 +2,9 @@ import { api } from './api.js';
 import { localizeError, localizeUnexpectedResponse, t } from './i18n.js';
 import { formatBytes, uploadPastedFiles } from './transfer-queue.js';
 
+const PASTE_TIMEOUT_MS = 5000;
+const PASTE_UPLOAD_TIMEOUT_MS = 30000;
+
 const hasHtmlMedia = (html) => /<(?:img|svg|picture|canvas|video|object)\b|data:image\//i.test(html);
 
 function mimeToExt(type) {
@@ -79,6 +82,7 @@ export function installClipboard({
   let clipboardGetInFlight = null;
   let clipboardGetDirty = false;
   let clipboardGetAbort = null;
+  const pendingPastes = new Set();
   let clipboardPostChain = Promise.resolve();
   let clipboardPostInFlight = 0;
   let clipboardPostSessionKey = null;
@@ -190,6 +194,9 @@ export function installClipboard({
 
   function resetClipboardState(nextKey = null) {
     lastSessionKey = nextKey;
+    for (const controller of pendingPastes) controller.abort();
+    lastLocalSig = null;
+    localSnapshot = Promise.resolve();
     remoteClipboardVersion++;
     remoteOwnsClipboard = false;
     leftSinceRemoteOwnership = false;
@@ -343,20 +350,51 @@ export function installClipboard({
     return Boolean(commitRes?.pasted || commitRes?.dropped || commitRes?.pending);
   }
 
-  async function syncClipboardBeforePaste(pastedPayload, { force = false } = {}) {
+  async function syncClipboardBeforePaste(pastedPayload, { force = false, signal: inputSignal } = {}) {
     const sessKey = activeSessionKey();
-    if (!sessKey) return false;
-    if (typeof pastedPayload?.then === 'function') {
-      pastedPayload = await pastedPayload;
-      if (activeSessionKey() !== sessKey) return false;
-      if (pastedPayload?.cancelled) return false;
+    if (!sessKey || inputSignal?.aborted) return false;
+    // Wait for earlier input and the bounded native paste catcher before
+    // starting this paste's clock. Never charge it for a previous upload.
+    if (typeof pastedPayload?.then === 'function') pastedPayload = await pastedPayload;
+    if (inputSignal?.aborted || pastedPayload?.cancelled || activeSessionKey() !== sessKey) return false;
+
+    const controller = new AbortController();
+    const { signal } = controller;
+    const cancel = () => controller.abort();
+    const cancelled = new Promise((resolve) => {
+      signal.addEventListener('abort', () => resolve(false), { once: true });
+    });
+    const active = () => !signal.aborted && activeSessionKey() === sessKey;
+    const expire = () => {
+      if (!active()) return;
+      cancel();
+      showTransferToast(t('transfer.cancelled'), { autoHideMs: 4000 });
+    };
+    let timer = setTimeout(expire, PASTE_TIMEOUT_MS);
+    const startUpload = () => {
+      clearTimeout(timer);
+      timer = setTimeout(expire, PASTE_UPLOAD_TIMEOUT_MS);
+    };
+    pendingPastes.add(controller);
+    inputSignal?.addEventListener('abort', cancel);
+    try {
+      // Browser clipboard reads cannot be aborted. Ignore late results, and
+      // release both the input queue and the serialized POST queue on cancel.
+      const wait = (work) => Promise.race([work, cancelled]);
+      return await wait(syncPaste(pastedPayload, { force, sessKey, active, signal, wait, startUpload }));
+    } finally {
+      clearTimeout(timer);
+      inputSignal?.removeEventListener('abort', cancel);
+      pendingPastes.delete(controller);
     }
+  }
+
+  async function syncPaste(pastedPayload, { force, sessKey, active, signal, wait, startUpload }) {
     await localSnapshot;
-    if (activeSessionKey() !== sessKey) return false;
+    if (!active()) return false;
     if (!force && remoteOwnsClipboard && !leftSinceRemoteOwnership) {
       await flushPendingClipboardWrite(sessKey);
-      if (activeSessionKey() !== sessKey) return false;
-      return true;
+      return active();
     }
     cancelPendingClipboardWrite();
     let local;
@@ -379,7 +417,7 @@ export function installClipboard({
     } else {
       local = await readLocalClipboard();
     }
-    if (activeSessionKey() !== sessKey) return false;
+    if (!active()) return false;
     if (local === null) {
       if (!pasteHintShown && showClipboardSurface) {
         pasteHintShown = true;
@@ -425,12 +463,12 @@ export function installClipboard({
     if (!force && lastLocalSig !== null && local.sig === lastLocalSig) return true;
 
     const runPost = async () => {
-      if (activeSessionKey() !== sessKey) return false;
-      await localSnapshot;
+      if (!active()) return false;
+      await wait(localSnapshot);
       if (clipboardWriteInFlight) {
-        try { await clipboardWriteInFlight; } catch {}
+        try { await wait(clipboardWriteInFlight); } catch {}
       }
-      if (activeSessionKey() !== sessKey) return false;
+      if (!active()) return false;
       if (!force && remoteOwnsClipboard && !leftSinceRemoteOwnership) return true;
       if (!force && lastLocalSig !== null && local.sig === lastLocalSig) return true;
 
@@ -445,14 +483,17 @@ export function installClipboard({
       clipboardPostSessionKey = sessKey;
       clipboardPostInFlight++;
       try {
+        let body;
         if (local.kind === 'files') {
-          await uploadPastedFiles(local.files);
-        } else if (local.kind === 'html') {
-          await fetchClipboardJson('POST', { html: local.html, text: local.text });
-        } else if (local.kind === 'text') {
-          await fetchClipboardJson('POST', { text: local.text });
+          startUpload();
+          const files = await wait(uploadPastedFiles(local.files, signal));
+          if (!active() || !files.length) return false;
+          body = { files };
+        } else {
+          body = local.kind === 'html' ? { html: local.html, text: local.text } : { text: local.text };
         }
-        if (activeSessionKey() !== sessKey) return false;
+        await wait(fetchClipboardJson('POST', body, signal));
+        if (!active()) return false;
         if (postVersion === remoteClipboardVersion) {
           remoteOwnsClipboard = false;
           leftSinceRemoteOwnership = false;
@@ -461,7 +502,7 @@ export function installClipboard({
         }
         return true;
       } catch (err) {
-        if (activeSessionKey() === sessKey) {
+        if (active()) {
           showTransferToast(err.message, { autoHideMs: 4000 });
         }
         return false;
